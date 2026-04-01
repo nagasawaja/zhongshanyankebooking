@@ -1,0 +1,8 @@
+{
+  "JSessionID": "",
+  "FeishuWebhookURL": "https://open.feishu.cn/open-apis/bot/v2/hook/xxxx",
+  "FeishuSecret": "",
+  "DeptID": "650",
+  "IntervalSeconds": 30,
+  "Remark": ""
+}
