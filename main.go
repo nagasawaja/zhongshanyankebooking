@@ -1,12 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -18,90 +18,116 @@ const NotifyCooldown = 30 * time.Minute
 const HighFeeNotifyCooldown = 12 * time.Hour
 const ConfigFilePath = "config.json"
 const AdminListenAddr = "127.0.0.1:8080"
+const DoctorInfoURL = "https://minip.gzzoc.org.cn/mp-api/wax/api/doctor/getDoctorInfo"
+const DoctorInfoReferer = "https://servicewechat.com/wx7fba9e17ca18282f/26/page-frame.html"
+const DoctorInfoUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.75(0x18004b47) NetType/WIFI Language/zh_CN"
 
 var lastNotifyAtBySlot = map[string]time.Time{}
 
+var doctorInfoClient = &http.Client{
+	Timeout: 20 * time.Second,
+}
+
 type AppConfig struct {
-	JSessionID       string
+	MPSessionID      string
 	FeishuWebhookURL string
-	FeishuSecret     string
 	DeptID           string
 	IntervalSeconds  int
 	Remark           string
 }
 
-type AllListResponse struct {
-	Msg           string   `json:"msg"`
-	OutDoctorList []Doctor `json:"outDoctorList"`
-	Code          string   `json:"code"`
+type DoctorInfoRequest struct {
+	DeptID     string `json:"deptId"`
+	DoctorID   string `json:"doctorId"`
+	DoctorType string `json:"doctorType"`
+	Query      string `json:"query"`
+	QueryType  int    `json:"queryType"`
 }
 
-type Doctor struct {
-	DoctorName    string `json:"doctorName"`
-	DoctorCode    string `json:"doctorCode"`
-	DoctorTitle   string `json:"doctorTitle"`
-	Title         string `json:"title"`
-	RegLeaveCount int    `json:"regLeaveCount"`
+type DoctorInfoResponse struct {
+	Obj    []MPDoctor `json:"obj"`
+	State  string     `json:"state"`
+	ErrMsg string     `json:"errMsg"`
 }
 
-type DoctorScheduleStruct struct {
-	Code             interface{} `json:"code"`
-	Msg              string      `json:"msg"`
-	DoctorName       string      `json:"doctorName"`
-	Title            string      `json:"title"`
-	DoctorCode       string      `json:"doctorCode"`
-	Desc             string      `json:"desc"`
-	ImgURL           string      `json:"imgUrl"`
-	PatientCount     int         `json:"patientCount"`
-	RegDate          string      `json:"regDate"`
-	DeptName         string      `json:"deptName"`
-	RegList          []RegItem   `json:"regList"`
-	NotAvailableList []string    `json:"notAvailableList"`
-	SpecialDeptList  interface{} `json:"specialDeptList"`
+type MPDoctor struct {
+	DoctorName string      `json:"doctorName"`
+	DoctorID   string      `json:"doctorId"`
+	DeptName   string      `json:"deptName"`
+	Title      string      `json:"title"`
+	RegInfos   []MPRegInfo `json:"regInfos"`
 }
 
-type RegItem struct {
-	Date            string           `json:"date"`
-	InnerDoctorName string           `json:"innerDoctorName"`
-	InnerDeptName   string           `json:"innerDeptName"`
-	InnerTitle      string           `json:"innerTitle"`
-	Available       interface{}      `json:"available"`
-	InnerType       string           `json:"innerType"`
-	InnerMajorID    string           `json:"innerMajorId"`
-	Morning         *SessionSchedule `json:"morning,omitempty"`
-	Afternoon       *SessionSchedule `json:"afternoon,omitempty"`
-	InnerHospital   string           `json:"innerHospital,omitempty"`
+type MPRegInfo struct {
+	DoctorID    string       `json:"doctorId"`
+	DoctorTitle string       `json:"doctorTitle"`
+	DoctorName  string       `json:"doctorName"`
+	DeptID      string       `json:"deptId"`
+	TimeInfos   []MPTimeInfo `json:"timeInfos"`
 }
 
-type SessionSchedule struct {
-	Date          string     `json:"date"`
-	DeptName      string     `json:"deptName"`
-	RegLeaveCount string     `json:"regLeaveCount"`
-	IsTimeDiv     string     `json:"isTimeDiv"`
-	Fee           string     `json:"fee"`
-	Type          string     `json:"type"`
-	TimeName      string     `json:"timeName"`
-	RegTotalCount string     `json:"regTotalCount"`
-	TreatFee      string     `json:"treatFee"`
-	Time          string     `json:"time"`
-	DeptCode      string     `json:"deptCode"`
-	TimesoltList  []TimeSlot `json:"timesoltList"`
-	InnerHospital string     `json:"innerHospital"`
-	InnerMajorID  string     `json:"innerMajorId"`
+type MPTimeInfo struct {
+	RegDate    string     `json:"regDate"`
+	RegWeekDay string     `json:"regWeekDay"`
+	Details    []MPDetail `json:"details"`
 }
 
-type TimeSlot struct {
-	RegTotalCount string `json:"regTotalCount"`
-	RegLeaveCount string `json:"regLeaveCount"`
-	StartTime     string `json:"startTime"`
-	EndTime       string `json:"endTime"`
+type MPDetail struct {
+	TimeName         string      `json:"timeName"`
+	TimeID           string      `json:"timeId"`
+	RegLeaveCount    FlexibleInt `json:"regLeaveCount"`
+	TreatFee         FlexibleInt `json:"treatFee"`
+	RegisterTypeName string      `json:"registerTypeName"`
+}
+
+type FlexibleInt int
+
+func (v *FlexibleInt) UnmarshalJSON(data []byte) error {
+	raw := strings.TrimSpace(string(data))
+	if raw == "" || raw == "null" {
+		*v = 0
+		return nil
+	}
+
+	if strings.HasPrefix(raw, `"`) {
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			return err
+		}
+		raw = strings.TrimSpace(text)
+	}
+	if raw == "" {
+		*v = 0
+		return nil
+	}
+
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return fmt.Errorf("invalid integer %q: %w", raw, err)
+	}
+	*v = FlexibleInt(value)
+	return nil
+}
+
+type AvailableAppointment struct {
+	DoctorID        string
+	DoctorName      string
+	DoctorTitle     string
+	DeptID          string
+	DeptName        string
+	RegDate         string
+	RegWeekDay      string
+	TimeID          string
+	TimeName        string
+	RegisterType    string
+	TreatFeeInCents int
+	RegLeaveCount   int
 }
 
 type RequestStats struct {
 	Doctors          int
 	CandidateDoctors int
-	ScheduleErrors   int
-	InvalidSchedules int
+	AvailableSlots   int
 	NotifySent       int
 	NotifyFailed     int
 	CooldownSkipped  int
@@ -138,264 +164,187 @@ func doRequest(store *ConfigStore, cfg AppConfig) {
 		return
 	}
 
-	deptID := cfg.DeptID
-	url := "https://zocwbyypt.gzzoc.com/MedicalMobile/client/register/doctor/allList?deptCode=" + deptID + "&patientId="
-
-	req, err := http.NewRequest(http.MethodGet, url, nil)
+	req, err := newDoctorInfoRequest(cfg)
 	if err != nil {
-		log.Printf("type=appointment event=error step=build_all_list deptId=%s err=%q", deptID, err)
+		log.Printf("type=appointment event=error step=build_doctor_info deptId=%s err=%q", cfg.DeptID, err)
 		return
 	}
 
-	// 按你的 curl 设置请求头
-	req.Header.Set("Host", "zocwbyypt.gzzoc.com")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.Header.Set("Cookie", "JSESSIONID="+cfg.JSessionID)
-	req.Header.Set("Sec-Fetch-Mode", "cors")
-	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.69(0x1800452d) NetType/WIFI Language/zh_CN")
-	req.Header.Set("Referer", "https://zocwbyypt.gzzoc.com/MedicalMobile/dist/?")
-	req.Header.Set("Sec-Fetch-Dest", "empty")
-	req.Header.Set("Accept-Language", "zh-CN,zh-Hans;q=0.9")
-	req.Header.Set("Accept-Encoding", "gzip") // 对应 --compressed
-
-	client := &http.Client{
-		Timeout: 20 * time.Second,
-	}
-
-	resp, err := client.Do(req)
+	resp, err := doctorInfoClient.Do(req)
 	if err != nil {
-		log.Printf("type=appointment event=error step=request_all_list deptId=%s err=%q", deptID, err)
+		log.Printf("type=appointment event=error step=request_doctor_info deptId=%s err=%q", cfg.DeptID, err)
 		return
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		log.Printf("type=appointment event=error step=read_all_list deptId=%s status=%d err=%q", deptID, resp.StatusCode, err)
+		log.Printf("type=appointment event=error step=read_doctor_info deptId=%s status=%d err=%q", cfg.DeptID, resp.StatusCode, err)
 		return
 	}
 
-	var result AllListResponse
+	var result DoctorInfoResponse
 	if err := json.Unmarshal(body, &result); err != nil {
-		handleSessionExpired(store, cfg, deptID, fmt.Sprintf("unmarshal_failed status=%d", resp.StatusCode), "session过期啦！！")
+		log.Printf("type=appointment event=error step=parse_doctor_info deptId=%s status=%d err=%q", cfg.DeptID, resp.StatusCode, err)
 		return
 	}
 
-	if result.Msg != "成功" {
-		handleSessionExpired(store, cfg, deptID, fmt.Sprintf("invalid_response status=%d msg=%q code=%q", resp.StatusCode, result.Msg, result.Code), "session过期啦！！")
+	if isSessionExpired(result) {
+		handleSessionExpired(store, cfg, fmt.Sprintf("status=%d state=%q errMsg=%q", resp.StatusCode, result.State, result.ErrMsg))
 		return
 	}
 
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		log.Printf("type=appointment event=error step=doctor_info_http_status deptId=%s status=%d state=%q errMsg=%q", cfg.DeptID, resp.StatusCode, result.State, result.ErrMsg)
+		return
+	}
+
+	if !strings.EqualFold(strings.TrimSpace(result.State), "ok") {
+		log.Printf("type=appointment event=error step=doctor_info_api deptId=%s status=%d state=%q errMsg=%q", cfg.DeptID, resp.StatusCode, result.State, result.ErrMsg)
+		return
+	}
+
+	appointments, candidateDoctors := collectAvailableAppointments(result, cfg.DeptID)
 	stats := RequestStats{
-		Doctors: len(result.OutDoctorList),
+		Doctors:          len(result.Obj),
+		CandidateDoctors: candidateDoctors,
+		AvailableSlots:   len(appointments),
 	}
 
-	for _, doctor := range result.OutDoctorList {
-		if doctor.DoctorCode == "" {
-			continue
-		}
-
-		if doctor.RegLeaveCount <= 0 {
-			continue
-		}
-		stats.CandidateDoctors++
-		scheduleBody, scheduleStatus, scheduleErr := getDoctorSchedule(deptID, doctor.DoctorCode, cfg.JSessionID)
-		time.Sleep(1 * time.Second)
-		if scheduleErr != nil {
-			stats.ScheduleErrors++
-			continue
-		}
-		sent, failed, cooldownSkipped, invalidSchedule := processDoctorSchedule(cfg, doctor, scheduleBody)
-		if scheduleStatus != http.StatusOK {
-			stats.ScheduleErrors++
-		}
-		if invalidSchedule {
-			stats.InvalidSchedules++
-		}
+	for _, appointment := range appointments {
+		sent, failed, cooldownSkipped := processAppointment(cfg, appointment)
 		stats.NotifySent += sent
 		stats.NotifyFailed += failed
 		stats.CooldownSkipped += cooldownSkipped
 	}
 
-	log.Printf("type=appointment event=done deptId=%s doctors=%d candidateDoctors=%d scheduleErrors=%d invalidSchedules=%d notifySent=%d notifyFailed=%d cooldownSkipped=%d",
-		deptID, stats.Doctors, stats.CandidateDoctors, stats.ScheduleErrors, stats.InvalidSchedules, stats.NotifySent, stats.NotifyFailed, stats.CooldownSkipped)
+	log.Printf("type=appointment event=done deptId=%s doctors=%d candidateDoctors=%d availableSlots=%d notifySent=%d notifyFailed=%d cooldownSkipped=%d",
+		cfg.DeptID, stats.Doctors, stats.CandidateDoctors, stats.AvailableSlots, stats.NotifySent, stats.NotifyFailed, stats.CooldownSkipped)
 }
 
-func handleSessionExpired(store *ConfigStore, cfg AppConfig, deptID, reason, message string) {
-	_ = RobotSpeak(cfg.FeishuWebhookURL, cfg.FeishuSecret, message)
-	if err := store.ClearSession(); err != nil {
-		log.Printf("type=appointment event=session_expired deptId=%s reason=%q clearSession=false err=%q", deptID, reason, err)
+func newDoctorInfoRequest(cfg AppConfig) (*http.Request, error) {
+	payload := DoctorInfoRequest{
+		DeptID:    cfg.DeptID,
+		QueryType: 1,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, DoctorInfoURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("mp-sessionid", cfg.MPSessionID)
+	req.Header.Set("User-Agent", DoctorInfoUserAgent)
+	req.Header.Set("Referer", DoctorInfoReferer)
+	return req, nil
+}
+
+func isSessionExpired(result DoctorInfoResponse) bool {
+	if !strings.EqualFold(strings.TrimSpace(result.State), "fail") {
+		return false
+	}
+	return strings.Contains(result.ErrMsg, "登录信息已过期") ||
+		strings.Contains(result.ErrMsg, "请重新登录")
+}
+
+func handleSessionExpired(store *ConfigStore, cfg AppConfig, reason string) {
+	_ = RobotSpeak(cfg.FeishuWebhookURL, "mp-sessionid 过期啦！！")
+	if err := store.ClearMPSession(); err != nil {
+		log.Printf("type=appointment event=session_expired deptId=%s reason=%q clearSession=false err=%q", cfg.DeptID, reason, err)
 		return
 	}
-	log.Printf("type=appointment event=session_expired deptId=%s reason=%q clearSession=true", deptID, reason)
+	log.Printf("type=appointment event=session_expired deptId=%s reason=%q clearSession=true", cfg.DeptID, reason)
 }
 
-func getDoctorSchedule(deptID, doctorCode, jsSessionID string) ([]byte, int, error) {
-	baseURL := "https://zocwbyypt.gzzoc.com/MedicalMobile/client/register/doctor/schedule"
+func collectAvailableAppointments(result DoctorInfoResponse, deptID string) ([]AvailableAppointment, int) {
+	var appointments []AvailableAppointment
+	candidateDoctorIDs := make(map[string]struct{})
 
-	query := url.Values{}
-	query.Set("deptId", deptID)
-	query.Set("doctorCode", doctorCode)
-	query.Set("patientId", "")
-	query.Set("sourceDeptId", deptID)
+	for _, doctor := range result.Obj {
+		for _, regInfo := range doctor.RegInfos {
+			if strings.TrimSpace(regInfo.DeptID) != strings.TrimSpace(deptID) {
+				continue
+			}
+			for _, timeInfo := range regInfo.TimeInfos {
+				for _, detail := range timeInfo.Details {
+					left := int(detail.RegLeaveCount)
+					if left <= 0 {
+						continue
+					}
 
-	req, err := http.NewRequest(http.MethodGet, baseURL+"?"+query.Encode(), nil)
-	if err != nil {
-		return nil, 0, err
-	}
-
-	req.Header.Set("Host", "zocwbyypt.gzzoc.com")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.Header.Set("Cookie", "JSESSIONID="+jsSessionID)
-	req.Header.Set("Sec-Fetch-Mode", "cors")
-	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.69(0x1800452d) NetType/WIFI Language/zh_CN")
-	req.Header.Set("Referer", "https://zocwbyypt.gzzoc.com/MedicalMobile/dist/?")
-	req.Header.Set("Sec-Fetch-Dest", "empty")
-	req.Header.Set("Accept-Language", "zh-CN,zh-Hans;q=0.9")
-	req.Header.Set("Accept-Encoding", "gzip, deflate, br")
-
-	client := &http.Client{Timeout: 20 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, resp.StatusCode, err
-	}
-	return body, resp.StatusCode, nil
-}
-
-func processDoctorSchedule(cfg AppConfig, doctor Doctor, scheduleBody []byte) (int, int, int, bool) {
-	var schedule DoctorScheduleStruct
-	if err := json.Unmarshal(scheduleBody, &schedule); err != nil {
-		return 0, 0, 0, true
-	}
-
-	if !isCodeZero(schedule.Code) {
-		return 0, 0, 0, true
-	}
-
-	var sent, failed, cooldownSkipped int
-	for _, reg := range schedule.RegList {
-		if !isAvailableTrue(reg.Available) {
-			continue
+					doctorID := firstNonEmpty(regInfo.DoctorID, doctor.DoctorID)
+					candidateDoctorIDs[doctorID] = struct{}{}
+					appointments = append(appointments, AvailableAppointment{
+						DoctorID:        doctorID,
+						DoctorName:      firstNonEmpty(regInfo.DoctorName, doctor.DoctorName, doctorID),
+						DoctorTitle:     firstNonEmpty(regInfo.DoctorTitle, doctor.Title, detail.RegisterTypeName, "未知职称"),
+						DeptID:          regInfo.DeptID,
+						DeptName:        doctor.DeptName,
+						RegDate:         timeInfo.RegDate,
+						RegWeekDay:      timeInfo.RegWeekDay,
+						TimeID:          detail.TimeID,
+						TimeName:        detail.TimeName,
+						RegisterType:    detail.RegisterTypeName,
+						TreatFeeInCents: int(detail.TreatFee),
+						RegLeaveCount:   left,
+					})
+				}
+			}
 		}
-		s1, f1, c1 := processSession(cfg, schedule, reg, reg.Morning)
-		s2, f2, c2 := processSession(cfg, schedule, reg, reg.Afternoon)
-		sent += s1 + s2
-		failed += f1 + f2
-		cooldownSkipped += c1 + c2
 	}
-	return sent, failed, cooldownSkipped, false
+
+	return appointments, len(candidateDoctorIDs)
 }
 
-func processSession(cfg AppConfig, schedule DoctorScheduleStruct, reg RegItem, session *SessionSchedule) (int, int, int) {
-	if session == nil {
-		return 0, 0, 0
-	}
-
-	fee, ok := parseFloat(session.TreatFee)
-	if !ok {
-		return 0, 0, 0
-	}
-
+func processAppointment(cfg AppConfig, appointment AvailableAppointment) (int, int, int) {
+	fee := float64(appointment.TreatFeeInCents) / 100
 	cooldown := NotifyCooldown
 	if fee > 150 {
 		cooldown = HighFeeNotifyCooldown
 	}
 
-	var sent, failed, cooldownSkipped int
-	for _, slot := range session.TimesoltList {
-		left, ok := parseInt(slot.RegLeaveCount)
-		if !ok || left == 0 {
-			continue
-		}
+	slotKey := strings.Join([]string{
+		appointment.DoctorID,
+		appointment.DeptID,
+		appointment.RegDate,
+		firstNonEmpty(appointment.TimeID, appointment.TimeName),
+	}, "|")
 
-		doctorName := firstNonEmpty(schedule.DoctorName, reg.InnerDoctorName, schedule.DoctorCode)
-		title := firstNonEmpty(reg.InnerTitle, schedule.Title, "未知职称")
-		when := firstNonEmpty(reg.Date, session.Date)
-		if when == "" {
-			when = time.Now().Format("2006-01-02")
-		}
-
-		slotKey := strings.Join([]string{
-			schedule.DoctorCode,
-			when,
-			firstNonEmpty(session.TimeName, session.Time),
-			slot.StartTime,
-			slot.EndTime,
-		}, "|")
-
-		now := time.Now()
-		if lastNotifyAt, exists := lastNotifyAtBySlot[slotKey]; exists && now.Sub(lastNotifyAt) < cooldown {
-			cooldownSkipped++
-			continue
-		}
-
-		msg := fmt.Sprintf("通知时间：%s\n有号：%s（%s），出诊时间：%s %s-%s，费用：%.2f，剩余号源：%d",
-			now.Format("2006-01-02 15:04:05"), doctorName, title, when, slot.StartTime, slot.EndTime, fee, left)
-
-		if err := RobotSpeak(cfg.FeishuWebhookURL, cfg.FeishuSecret, msg); err != nil {
-			failed++
-			continue
-		}
-
-		lastNotifyAtBySlot[slotKey] = now
-		sent++
+	now := time.Now()
+	if lastNotifyAt, exists := lastNotifyAtBySlot[slotKey]; exists && now.Sub(lastNotifyAt) < cooldown {
+		return 0, 0, 1
 	}
-	return sent, failed, cooldownSkipped
-}
 
-func isCodeZero(v interface{}) bool {
-	switch value := v.(type) {
-	case float64:
-		return value == 0
-	case string:
-		return strings.TrimSpace(value) == "0"
-	default:
-		return false
-	}
-}
+	msg := fmt.Sprintf("通知时间：%s\n有号：%s（%s），科室：%s，出诊时间：%s %s %s，号别：%s，费用：%.2f，剩余号源：%d",
+		now.Format("2006-01-02 15:04:05"),
+		appointment.DoctorName,
+		appointment.DoctorTitle,
+		firstNonEmpty(appointment.DeptName, appointment.DeptID),
+		appointment.RegDate,
+		appointment.RegWeekDay,
+		appointment.TimeName,
+		firstNonEmpty(appointment.RegisterType, "未知"),
+		fee,
+		appointment.RegLeaveCount,
+	)
 
-func isAvailableTrue(v interface{}) bool {
-	switch value := v.(type) {
-	case bool:
-		return value
-	case string:
-		trimmed := strings.ToLower(strings.TrimSpace(value))
-		return trimmed == "true" || trimmed == "1"
-	case float64:
-		return value != 0
-	default:
-		return false
+	if err := RobotSpeak(cfg.FeishuWebhookURL, msg); err != nil {
+		return 0, 1, 0
 	}
-}
 
-func parseFloat(s string) (float64, bool) {
-	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil {
-		return 0, false
-	}
-	return f, true
-}
-
-func parseInt(s string) (int, bool) {
-	i, err := strconv.Atoi(strings.TrimSpace(s))
-	if err != nil {
-		return 0, false
-	}
-	return i, true
+	lastNotifyAtBySlot[slotKey] = now
+	return 1, 0, 0
 }
 
 func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			return v
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
 		}
 	}
 	return ""

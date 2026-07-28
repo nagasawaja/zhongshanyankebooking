@@ -35,18 +35,19 @@ http://127.0.0.1:8080
 
 ## 配置文件
 
-程序会在项目目录维护一个 `config.json` 文件。仓库中提供了一份脱敏模板 [config.example.json](/Users/huangliangxu/golangProject/zhongshan_yanke/config.example.json)。
+程序会在项目目录维护一个 `config.json` 文件。仓库中提供了一份脱敏模板 [config.example.json](./config.example.json)。
 
 字段说明：
 
-- `JSessionID`
+- `MPSessionID`
 - `FeishuWebhookURL`
-- `FeishuSecret`
 - `DeptID`
 - `IntervalSeconds`
 - `Remark`
 
 推荐直接在 Web 管理页里修改这些值，不需要手动编辑文件。
+
+`MPSessionID` 对应微信小程序请求头中的 `mp-sessionid`，与旧版 H5 接口的 `JSESSIONID` 不通用。
 
 ## Web 管理页
 

@@ -43,9 +43,8 @@ func (c AppConfig) Normalize() AppConfig {
 	}
 
 	return AppConfig{
-		JSessionID:       strings.TrimSpace(c.JSessionID),
+		MPSessionID:      strings.TrimSpace(c.MPSessionID),
 		FeishuWebhookURL: strings.TrimSpace(c.FeishuWebhookURL),
-		FeishuSecret:     strings.TrimSpace(c.FeishuSecret),
 		DeptID:           deptID,
 		IntervalSeconds:  interval,
 		Remark:           strings.TrimSpace(c.Remark),
@@ -54,14 +53,11 @@ func (c AppConfig) Normalize() AppConfig {
 
 func (c AppConfig) Validate() error {
 	var missing []string
-	if strings.TrimSpace(c.JSessionID) == "" {
-		missing = append(missing, "JSessionID")
+	if strings.TrimSpace(c.MPSessionID) == "" {
+		missing = append(missing, "MPSessionID")
 	}
 	if strings.TrimSpace(c.FeishuWebhookURL) == "" {
 		missing = append(missing, "FeishuWebhookURL")
-	}
-	if strings.TrimSpace(c.FeishuSecret) == "" {
-		missing = append(missing, "FeishuSecret")
 	}
 	if strings.TrimSpace(c.DeptID) == "" {
 		missing = append(missing, "DeptID")
@@ -146,14 +142,14 @@ func (s *ConfigStore) Save(cfg AppConfig) error {
 	return nil
 }
 
-func (s *ConfigStore) ClearSession() error {
+func (s *ConfigStore) ClearMPSession() error {
 	s.mu.Lock()
 	cfg := s.cfg
-	cfg.JSessionID = ""
+	cfg.MPSessionID = ""
 	cfg = cfg.Normalize()
 	if err := saveConfigFile(s.path, cfg); err != nil {
 		s.mu.Unlock()
-		log.Printf("fn=ConfigStore.ClearSession file=%s event=write_failed err=%v", s.path, err)
+		log.Printf("fn=ConfigStore.ClearMPSession file=%s event=write_failed err=%v", s.path, err)
 		return err
 	}
 	s.cfg = cfg
@@ -178,7 +174,7 @@ func StartAdminServer(addr string, store *ConfigStore) error {
 			return
 		}
 		cfg := store.Get()
-		log.Printf("fn=StartAdminServer route=/api/config/load event=load_ok deptId=%s intervalSeconds=%d hasSession=%t", cfg.DeptID, cfg.IntervalSeconds, strings.TrimSpace(cfg.JSessionID) != "")
+		log.Printf("fn=StartAdminServer route=/api/config/load event=load_ok deptId=%s intervalSeconds=%d hasSession=%t", cfg.DeptID, cfg.IntervalSeconds, strings.TrimSpace(cfg.MPSessionID) != "")
 		writeJSON(w, http.StatusOK, APIResponse{
 			OK:      true,
 			Message: "读取成功",
@@ -213,7 +209,7 @@ func StartAdminServer(addr string, store *ConfigStore) error {
 			return
 		}
 		cfg = cfg.Normalize()
-		log.Printf("fn=StartAdminServer route=/api/config/save event=save_request deptId=%s intervalSeconds=%d hasSession=%t", cfg.DeptID, cfg.IntervalSeconds, strings.TrimSpace(cfg.JSessionID) != "")
+		log.Printf("fn=StartAdminServer route=/api/config/save event=save_request deptId=%s intervalSeconds=%d hasSession=%t", cfg.DeptID, cfg.IntervalSeconds, strings.TrimSpace(cfg.MPSessionID) != "")
 
 		if err := store.Save(cfg); err != nil {
 			writeJSON(w, http.StatusInternalServerError, APIResponse{
@@ -228,7 +224,7 @@ func StartAdminServer(addr string, store *ConfigStore) error {
 		if err := cfg.Validate(); err != nil {
 			msg += " 当前配置仍不完整：" + err.Error()
 		}
-		log.Printf("fn=StartAdminServer route=/api/config/save event=save_ok deptId=%s intervalSeconds=%d hasSession=%t", cfg.DeptID, cfg.IntervalSeconds, strings.TrimSpace(cfg.JSessionID) != "")
+		log.Printf("fn=StartAdminServer route=/api/config/save event=save_ok deptId=%s intervalSeconds=%d hasSession=%t", cfg.DeptID, cfg.IntervalSeconds, strings.TrimSpace(cfg.MPSessionID) != "")
 		writeJSON(w, http.StatusOK, APIResponse{
 			OK:      true,
 			Message: msg,
@@ -350,6 +346,39 @@ var adminPageTemplate = template.Must(template.New("admin").Parse(`<!doctype htm
       border-color: var(--accent);
       box-shadow: 0 0 0 4px rgba(181,94,60,0.12);
     }
+    fieldset {
+      margin: 18px 0 0;
+      padding: 0;
+      border: 0;
+    }
+    legend {
+      margin-bottom: 8px;
+      font-weight: 600;
+    }
+    .radio-options {
+      display: grid;
+      gap: 8px;
+    }
+    .radio-option {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 0;
+      padding: 11px 14px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #fff;
+      cursor: pointer;
+    }
+    .radio-option:has(input:checked) {
+      border-color: var(--accent);
+      background: rgba(181,94,60,0.08);
+    }
+    .radio-option input {
+      width: auto;
+      margin: 0;
+      accent-color: var(--accent);
+    }
     textarea {
       min-height: 110px;
       resize: vertical;
@@ -431,17 +460,37 @@ var adminPageTemplate = template.Must(template.New("admin").Parse(`<!doctype htm
         <div id="message" class="banner ok" hidden></div>
         <div id="error" class="banner err" hidden></div>
         <form id="config-form">
-          <label for="jsession_id">JSESSIONID</label>
-          <textarea id="jsession_id" name="jsession_id" spellcheck="false">{{.Config.JSessionID}}</textarea>
+          <label for="mp_session_id">mp-sessionid</label>
+          <textarea id="mp_session_id" name="mp_session_id" spellcheck="false">{{.Config.MPSessionID}}</textarea>
 
           <label for="feishu_webhook_url">飞书 Webhook URL</label>
           <textarea id="feishu_webhook_url" name="feishu_webhook_url" spellcheck="false">{{.Config.FeishuWebhookURL}}</textarea>
 
-          <label for="feishu_secret">飞书签名密钥</label>
-          <input id="feishu_secret" name="feishu_secret" type="text" value="{{.Config.FeishuSecret}}" spellcheck="false">
-
-          <label for="dept_id">科室 DeptID</label>
-          <input id="dept_id" name="dept_id" type="text" value="{{.Config.DeptID}}" spellcheck="false">
+          <fieldset>
+            <legend>科室</legend>
+            <div class="radio-options">
+              <label class="radio-option">
+                <input name="dept_id" type="radio" value="650" required{{if eq .Config.DeptID "650"}} checked{{end}}>
+                <span>区庄-斜视弱视（650）</span>
+              </label>
+              <label class="radio-option">
+                <input name="dept_id" type="radio" value="1167"{{if eq .Config.DeptID "1167"}} checked{{end}}>
+                <span>珠江新城-小儿综合（1167）</span>
+              </label>
+              <label class="radio-option">
+                <input name="dept_id" type="radio" value="10134"{{if eq .Config.DeptID "10134"}} checked{{end}}>
+                <span>区庄-小儿综合（10134）</span>
+              </label>
+              <label class="radio-option">
+                <input name="dept_id" type="radio" value="637"{{if eq .Config.DeptID "637"}} checked{{end}}>
+                <span>区庄-综合门诊（637）</span>
+              </label>
+              <label class="radio-option">
+                <input name="dept_id" type="radio" value="653"{{if eq .Config.DeptID "653"}} checked{{end}}>
+                <span>区庄-中医眼病（653）</span>
+              </label>
+            </div>
+          </fieldset>
 
           <label for="interval_seconds">轮询间隔（秒）</label>
           <input id="interval_seconds" name="interval_seconds" type="number" min="1" step="1" value="{{.Config.IntervalSeconds}}">
@@ -479,10 +528,11 @@ var adminPageTemplate = template.Must(template.New("admin").Parse(`<!doctype htm
     }
 
     function fillForm(config) {
-      document.getElementById('jsession_id').value = config.JSessionID || '';
+      document.getElementById('mp_session_id').value = config.MPSessionID || '';
       document.getElementById('feishu_webhook_url').value = config.FeishuWebhookURL || '';
-      document.getElementById('feishu_secret').value = config.FeishuSecret || '';
-      document.getElementById('dept_id').value = config.DeptID || '';
+      document.querySelectorAll('input[name="dept_id"]').forEach((option) => {
+        option.checked = option.value === config.DeptID;
+      });
       document.getElementById('interval_seconds').value = config.IntervalSeconds || 30;
       document.getElementById('remark').value = config.Remark || '';
     }
@@ -539,10 +589,9 @@ var adminPageTemplate = template.Must(template.New("admin").Parse(`<!doctype htm
       setBanner(errorEl, '');
 
       const payload = {
-        JSessionID: document.getElementById('jsession_id').value,
+        MPSessionID: document.getElementById('mp_session_id').value,
         FeishuWebhookURL: document.getElementById('feishu_webhook_url').value,
-        FeishuSecret: document.getElementById('feishu_secret').value,
-        DeptID: document.getElementById('dept_id').value,
+        DeptID: document.querySelector('input[name="dept_id"]:checked')?.value || '',
         IntervalSeconds: Number(document.getElementById('interval_seconds').value),
         Remark: document.getElementById('remark').value
       };

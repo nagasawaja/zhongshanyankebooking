@@ -2,13 +2,8 @@ package main
 
 import (
 	"bytes"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"hash"
 	"io"
 	"net/http"
 	"strings"
@@ -26,24 +21,13 @@ type FeishuBotResponse struct {
 }
 
 // RobotSpeak 通过飞书机器人发言
-func RobotSpeak(webhookURL, secret, msg string) error {
+func RobotSpeak(webhookURL, msg string) error {
 	if strings.TrimSpace(webhookURL) == "" {
 		return errors.New("empty feishu webhook url")
 	}
-	if strings.TrimSpace(secret) == "" {
-		return errors.New("empty feishu secret")
-	}
-
-	timestamp := fmt.Sprintf("%d", time.Now().Unix())
-	sign, err := generateFeishuSign(timestamp, secret)
-	if err != nil {
-		return err
-	}
 
 	var params = map[string]interface{}{
-		"timestamp": timestamp,
-		"sign":      sign,
-		"msg_type":  "text",
+		"msg_type": "text",
 		"content": map[string]string{
 			"text": "预约 " + msg,
 		},
@@ -78,13 +62,4 @@ func RobotSpeak(webhookURL, secret, msg string) error {
 	}
 
 	return nil
-}
-
-func generateFeishuSign(timestamp, secret string) (string, error) {
-	stringToSign := timestamp + "\n" + secret
-	mac := hmac.New(func() hash.Hash { return sha256.New() }, []byte(stringToSign))
-	if _, err := mac.Write(nil); err != nil {
-		return "", err
-	}
-	return base64.StdEncoding.EncodeToString(mac.Sum(nil)), nil
 }
