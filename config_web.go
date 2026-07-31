@@ -43,11 +43,12 @@ func (c AppConfig) Normalize() AppConfig {
 	}
 
 	return AppConfig{
-		MPSessionID:      strings.TrimSpace(c.MPSessionID),
-		FeishuWebhookURL: strings.TrimSpace(c.FeishuWebhookURL),
-		DeptID:           deptID,
-		IntervalSeconds:  interval,
-		Remark:           strings.TrimSpace(c.Remark),
+		MPSessionID:             strings.TrimSpace(c.MPSessionID),
+		FeishuWebhookURL:        strings.TrimSpace(c.FeishuWebhookURL),
+		DeptID:                  deptID,
+		IntervalSeconds:         interval,
+		NotificationFilterRegex: strings.TrimSpace(c.NotificationFilterRegex),
+		Remark:                  strings.TrimSpace(c.Remark),
 	}
 }
 
@@ -210,6 +211,14 @@ func StartAdminServer(addr string, store *ConfigStore) error {
 		}
 		cfg = cfg.Normalize()
 		log.Printf("fn=StartAdminServer route=/api/config/save event=save_request deptId=%s intervalSeconds=%d hasSession=%t", cfg.DeptID, cfg.IntervalSeconds, strings.TrimSpace(cfg.MPSessionID) != "")
+		if _, err := cfg.notificationFilterRegexp(); err != nil {
+			writeJSON(w, http.StatusBadRequest, APIResponse{
+				OK:     false,
+				Error:  "通知过滤正则无效: " + err.Error(),
+				Config: cfg,
+			})
+			return
+		}
 
 		if err := store.Save(cfg); err != nil {
 			writeJSON(w, http.StatusInternalServerError, APIResponse{
@@ -495,6 +504,10 @@ var adminPageTemplate = template.Must(template.New("admin").Parse(`<!doctype htm
           <label for="interval_seconds">轮询间隔（秒）</label>
           <input id="interval_seconds" name="interval_seconds" type="number" min="1" step="1" value="{{.Config.IntervalSeconds}}">
 
+          <label for="notification_filter_regex">通知过滤正则（可空）</label>
+          <textarea id="notification_filter_regex" name="notification_filter_regex" spellcheck="false" placeholder="例如：张三|上午">{{.Config.NotificationFilterRegex}}</textarea>
+          <p class="hint">留空不过滤；填写后，仅匹配医生、职称、科室、日期、时段、号别、费用或余号的有号记录会通知。</p>
+
           <label for="remark">Remark</label>
           <textarea id="remark" name="remark" spellcheck="false">{{.Config.Remark}}</textarea>
 
@@ -534,6 +547,7 @@ var adminPageTemplate = template.Must(template.New("admin").Parse(`<!doctype htm
         option.checked = option.value === config.DeptID;
       });
       document.getElementById('interval_seconds').value = config.IntervalSeconds || 30;
+      document.getElementById('notification_filter_regex').value = config.NotificationFilterRegex || '';
       document.getElementById('remark').value = config.Remark || '';
     }
 
@@ -593,6 +607,7 @@ var adminPageTemplate = template.Must(template.New("admin").Parse(`<!doctype htm
         FeishuWebhookURL: document.getElementById('feishu_webhook_url').value,
         DeptID: document.querySelector('input[name="dept_id"]:checked')?.value || '',
         IntervalSeconds: Number(document.getElementById('interval_seconds').value),
+        NotificationFilterRegex: document.getElementById('notification_filter_regex').value,
         Remark: document.getElementById('remark').value
       };
 

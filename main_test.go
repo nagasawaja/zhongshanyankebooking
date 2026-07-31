@@ -162,6 +162,49 @@ func TestCollectAvailableAppointmentsFiltersDepartment(t *testing.T) {
 	}
 }
 
+func TestMatchesNotificationFilter(t *testing.T) {
+	appointment := AvailableAppointment{
+		DoctorName:      "张三",
+		DoctorTitle:     "主任医师",
+		DeptName:        "小儿综合",
+		RegDate:         "2026-08-03",
+		RegWeekDay:      "星期一",
+		TimeName:        "下午",
+		RegisterType:    "专家",
+		TreatFeeInCents: 2500,
+		RegLeaveCount:   7,
+	}
+
+	tests := []struct {
+		name    string
+		pattern string
+		want    bool
+	}{
+		{name: "empty skips filtering", pattern: "", want: true},
+		{name: "matches doctor or time", pattern: "李四|下午", want: true},
+		{name: "matches fee", pattern: "25\\.00", want: true},
+		{name: "does not match", pattern: "李四|上午", want: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			re, err := (AppConfig{NotificationFilterRegex: test.pattern}).notificationFilterRegexp()
+			if err != nil {
+				t.Fatalf("notificationFilterRegexp() error = %v", err)
+			}
+			if got := matchesNotificationFilter(re, appointment); got != test.want {
+				t.Fatalf("matchesNotificationFilter() = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestNotificationFilterRegexpRejectsInvalidPattern(t *testing.T) {
+	if _, err := (AppConfig{NotificationFilterRegex: "("}).notificationFilterRegexp(); err == nil {
+		t.Fatal("notificationFilterRegexp() accepted an invalid pattern")
+	}
+}
+
 func TestIsSessionExpired(t *testing.T) {
 	if !isSessionExpired(DoctorInfoResponse{
 		State:  "fail",
@@ -189,11 +232,12 @@ func TestClearMPSessionPreservesOtherConfig(t *testing.T) {
 	store := &ConfigStore{
 		path: path,
 		cfg: AppConfig{
-			MPSessionID:      "test-session",
-			FeishuWebhookURL: "https://example.invalid/webhook",
-			DeptID:           "650",
-			IntervalSeconds:  30,
-			Remark:           "keep me",
+			MPSessionID:             "test-session",
+			FeishuWebhookURL:        "https://example.invalid/webhook",
+			DeptID:                  "650",
+			IntervalSeconds:         30,
+			NotificationFilterRegex: "张三|上午",
+			Remark:                  "keep me",
 		},
 	}
 
@@ -206,6 +250,7 @@ func TestClearMPSessionPreservesOtherConfig(t *testing.T) {
 	}
 	if got.FeishuWebhookURL != "https://example.invalid/webhook" ||
 		got.DeptID != "650" ||
+		got.NotificationFilterRegex != "张三|上午" ||
 		got.Remark != "keep me" {
 		t.Fatalf("other config changed unexpectedly: %+v", got)
 	}
@@ -214,7 +259,7 @@ func TestClearMPSessionPreservesOtherConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadConfigFile() error = %v", err)
 	}
-	if reloaded.MPSessionID != "" || reloaded.Remark != "keep me" {
+	if reloaded.MPSessionID != "" || reloaded.NotificationFilterRegex != "张三|上午" || reloaded.Remark != "keep me" {
 		t.Fatalf("persisted config = %+v", reloaded)
 	}
 }

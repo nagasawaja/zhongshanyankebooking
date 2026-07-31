@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -29,11 +30,12 @@ var doctorInfoClient = &http.Client{
 }
 
 type AppConfig struct {
-	MPSessionID      string
-	FeishuWebhookURL string
-	DeptID           string
-	IntervalSeconds  int
-	Remark           string
+	MPSessionID             string
+	FeishuWebhookURL        string
+	DeptID                  string
+	IntervalSeconds         int
+	NotificationFilterRegex string
+	Remark                  string
 }
 
 type DoctorInfoRequest struct {
@@ -163,6 +165,11 @@ func doRequest(store *ConfigStore, cfg AppConfig) {
 		log.Printf("type=appointment event=skip deptId=%s reason=%q", cfg.DeptID, err)
 		return
 	}
+	filter, err := cfg.notificationFilterRegexp()
+	if err != nil {
+		log.Printf("type=appointment event=skip deptId=%s reason=%q", cfg.DeptID, err)
+		return
+	}
 
 	req, err := newDoctorInfoRequest(cfg)
 	if err != nil {
@@ -212,6 +219,9 @@ func doRequest(store *ConfigStore, cfg AppConfig) {
 	}
 
 	for _, appointment := range appointments {
+		if !matchesNotificationFilter(filter, appointment) {
+			continue
+		}
 		sent, failed, cooldownSkipped := processAppointment(cfg, appointment)
 		stats.NotifySent += sent
 		stats.NotifyFailed += failed
@@ -299,6 +309,34 @@ func collectAvailableAppointments(result DoctorInfoResponse, deptID string) ([]A
 	}
 
 	return appointments, len(candidateDoctorIDs)
+}
+
+func (c AppConfig) notificationFilterRegexp() (*regexp.Regexp, error) {
+	pattern := strings.TrimSpace(c.NotificationFilterRegex)
+	if pattern == "" {
+		return nil, nil
+	}
+	return regexp.Compile(pattern)
+}
+
+func matchesNotificationFilter(re *regexp.Regexp, appointment AvailableAppointment) bool {
+	if re == nil {
+		return true
+	}
+
+	fee := float64(appointment.TreatFeeInCents) / 100
+	text := strings.Join([]string{
+		appointment.DoctorName,
+		appointment.DoctorTitle,
+		firstNonEmpty(appointment.DeptName, appointment.DeptID),
+		appointment.RegDate,
+		appointment.RegWeekDay,
+		appointment.TimeName,
+		firstNonEmpty(appointment.RegisterType, "未知"),
+		fmt.Sprintf("%.2f", fee),
+		strconv.Itoa(appointment.RegLeaveCount),
+	}, "\n")
+	return re.MatchString(text)
 }
 
 func processAppointment(cfg AppConfig, appointment AvailableAppointment) (int, int, int) {

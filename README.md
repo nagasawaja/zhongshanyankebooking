@@ -43,6 +43,7 @@ http://127.0.0.1:8080
 - `FeishuWebhookURL`
 - `DeptID`
 - `IntervalSeconds`
+- `NotificationFilterRegex`：可选 Go 正则；留空时不过滤，填写后仅通知匹配医生、职称、科室、日期、时段、号别、费用或余号的有号记录
 - `Remark`
 
 推荐直接在 Web 管理页里修改这些值，不需要手动编辑文件。
